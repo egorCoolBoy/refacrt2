@@ -41,4 +41,5 @@ namespace BookApplication.Services
 
             return new JwtSecurityTokenHandler().WriteToken(token);
         }
+    }
 }
