@@ -8,6 +8,7 @@ namespace BookApplication.Services
     {
         Task<(object? body, int status)> CreateAsync(Guid userId, CreateLoanRequest req, CancellationToken ct = default);
         Task<(object? body, int status)> ReturnAsync(Guid callerId, bool isLibrarian, Guid loanId, CancellationToken ct = default);
+        Task<(object? body, int status)> GetUserLoansAsync(Guid callerId, bool isLibrarian, Guid targetUserId, string? filter, CancellationToken ct = default);
     }
 
     public class LoanService : ILoanService
@@ -20,17 +21,20 @@ namespace BookApplication.Services
         private readonly IReservationRepository _reservations;
         private readonly IReservationQueueService _queue;
         //private readonly IRepository<Loan> _loanRepo;
+        private readonly IUserRepository _users;
 
         public LoanService(
             ILoanRepository loans,
             IBookRepository books,
             IReservationRepository reservations,
-            IReservationQueueService queue)
+            IReservationQueueService queue,
+            IUserRepository users)
         {
             _loans = loans;
             _books = books;
             _reservations = reservations;
             _queue = queue;
+            _users = users;
         }
 
         public async Task<(object? body, int status)> CreateAsync(Guid userId, CreateLoanRequest req, CancellationToken ct = default)
@@ -108,5 +112,50 @@ namespace BookApplication.Services
 
         public static LoanDto Map(Loan l) => new(
             l.Id, l.BookId, l.UserId, l.BorrowedAt, l.DueAt, l.ReturnedAt, l.Status.ToString());
+
+        public async Task<(object? body, int status)> GetUserLoansAsync(
+            Guid callerId, bool isLibrarian, Guid targetUserId,
+            string? filter, CancellationToken ct = default)
+        {
+            //доступ: сам или библиотекарь
+            if (!isLibrarian && callerId != targetUserId)
+                return (new { error = "forbidden" }, 403);
+
+            //Есть ли мальчик (Пользователь)
+            if (await _users.GetByIdAsync(targetUserId, ct) is null)
+                return (new { error = "user_not_found" }, 404);
+
+            var parsed = ParseFilter(filter);
+            if (parsed is null)
+                return (new { error = "invalid_filter" }, 400);
+
+            var now = DateTime.UtcNow;
+            var loans = await _loans.GetByUserAsync(targetUserId, parsed.Value, now, ct);
+
+            var result = loans.Select(l => new LoanWithBookDto(
+                l.Id,
+                new BookShortDto(l.Book.Id, l.Book.Title),
+                l.BorrowedAt,
+                l.DueAt,
+                l.ReturnedAt,
+                l.Status.ToString(),
+                l.Status == LoanStatus.ACTIVE && l.DueAt < now
+            )).ToList();
+
+            return (result, 200);
+        }
+
+        private static LoanFilter? ParseFilter(string? f)
+        {
+            if (string.IsNullOrWhiteSpace(f)) return LoanFilter.Active;  //по умолчанию — active
+            return f.Trim().ToLowerInvariant() switch
+            {
+                "active" => LoanFilter.Active,
+                "overdue" => LoanFilter.Overdue,
+                "history" => LoanFilter.History,
+                _ => null
+            };
+        }
+
     }
 }
