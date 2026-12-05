@@ -1,4 +1,5 @@
-﻿using System.ComponentModel.DataAnnotations;
+﻿using BookApplication.Models;
+using System.ComponentModel.DataAnnotations;
 
 namespace BookApplication.Models
 {
@@ -13,6 +14,9 @@ namespace BookApplication.Models
         public Guid BookId { get; set; }
         public Book Book { get; set; } = default!;
 
+        public Guid BranchId { get; set; }
+        public Branch Branch { get; set; } = default!;
+
         public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
         //null, пока статус WAITING
@@ -21,3 +25,4 @@ namespace BookApplication.Models
         public ReservationStatus Status { get; set; } = ReservationStatus.WAITING;
     }
 }
+

@@ -8,6 +8,8 @@ namespace BookApplication.Repositories
         Task<User?> GetByEmailAsync(string email, CancellationToken ct = default);
         Task<bool> EmailExistsAsync(string email, CancellationToken ct = default);
         IEnumerable<User> ShowUsers();
+
+        User? GetById(int id);
     }
 
     public class UserRepository : EfRepository<User>, IUserRepository
@@ -24,5 +26,12 @@ namespace BookApplication.Repositories
         {
             return Db.Users.ToArray();
         }
+
+        public User? GetById(int id)
+        {
+           return Db.Users.Find(id);
+        }
+        
+
     }
 }

@@ -2,6 +2,7 @@
 using BookApplication.Models.DTO;
 using BookApplication.Repositories;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
 namespace BookApplication.Services
@@ -84,5 +85,9 @@ namespace BookApplication.Services
                 new UserShortDto(user.Id, user.Email, user.Name, user.Role.ToString()));
             return (dto, 200);
         }
+
+        
+        
+
     }
 }
