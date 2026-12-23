@@ -70,19 +70,17 @@ namespace BookApplication.Services
             if (!isLibrarian && res.UserId != callerId)
                 return (new { error = "forbidden" }, 403);
 
-            if (res.Status == ReservationStatus.FULFILLED)
+            var result = res.Cancel();
+
+            if (result == CancellationResult.AlreadyFulfilled)
                 return (new { error = "already_fulfilled" }, 409);
 
-            if (res.Status is ReservationStatus.CANCELLED or ReservationStatus.EXPIRED)
+            if (result == CancellationResult.NotActive)
                 return (new { error = "not_active" }, 409);
 
-            var wasReady = res.Status == ReservationStatus.READY;
-
-            res.Status = ReservationStatus.CANCELLED;
             _reservations.Update(res);
 
-            //освобождение удержанной копии — только если она была READY
-            if (wasReady)
+            if (result == CancellationResult.CopyReleased)
                 await _queue.AdvanceQueueForBookAsync(res.BookId, ct);
 
             await _reservations.SaveChangesAsync(ct);
