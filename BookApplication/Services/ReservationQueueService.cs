@@ -5,8 +5,11 @@ namespace BookApplication.Services
 {
     public interface IReservationQueueService
     {
+        //Переводит истёкшие READY в EXPIRED и каскадно сдвигает очередь
         Task MaterializeAsync(CancellationToken ct = default);
-        Task AdvanceQueueForBookInBranchAsync(Guid bookId, Guid branchId, CancellationToken ct = default);
+
+        //Сдвигает очередь для книги: следующая WAITING → READY, иначе available_copies += 1
+        Task AdvanceQueueForBookAsync(Guid bookId, CancellationToken ct = default);
     }
 
     public class ReservationQueueService : IReservationQueueService

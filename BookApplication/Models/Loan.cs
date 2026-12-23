@@ -1,5 +1,4 @@
-﻿using BookApplication.Models;
-using System.ComponentModel.DataAnnotations;
+﻿using System.ComponentModel.DataAnnotations;
 
 namespace BookApplication.Models
 {
@@ -13,8 +12,7 @@ namespace BookApplication.Models
 
         public Guid BookId { get; set; }
         public Book Book { get; set; } = default!;
-        public Guid BranchId { get; set; }
-        public Branch Branch { get; set; } = default!;
+
         public DateTime BorrowedAt { get; set; } = DateTime.UtcNow;
         public DateTime DueAt { get; set; }
         public DateTime? ReturnedAt { get; set; }

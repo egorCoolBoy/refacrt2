@@ -1,6 +1,4 @@
 ﻿using BookApplication.Extensions;
-using BookApplication.Models;
-using BookApplication.Models.DTO;
 using BookApplication.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -25,15 +23,5 @@ namespace BookApplication.Controllers
                 User.GetUserId(), User.IsLibrarian(), id, filter, ct);
             return StatusCode(status, body);
         }
-
-        //PATCH /api/users/{id}/status
-        [HttpPatch("{id:guid}/status")]
-        [Authorize(Roles = "LIBRARIAN")]
-        public async Task<IActionResult> SetStatus(Guid id, [FromBody] SetStatusRequest req, CancellationToken ct)
-        {
-            var (body, status) = await _users.SetStatusAsync(id, req.IsActive, ct);
-            return StatusCode(status, body);
-        }
-
     }
 }

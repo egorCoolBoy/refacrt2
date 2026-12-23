@@ -4,8 +4,9 @@
     {
     }
 
-    public record CreateReservationRequest(Guid BookId, Guid? BranchId = null);
+    public record CreateReservationRequest(Guid BookId);
+
     public record ReservationDto(
-        Guid Id, Guid BookId, Guid UserId, Guid BranchId,
+        Guid Id, Guid BookId, Guid UserId,
         DateTime CreatedAt, DateTime? ExpiresAt, string Status);
 }

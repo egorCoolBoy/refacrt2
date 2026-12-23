@@ -27,24 +27,5 @@ namespace BookApplication.Controllers
             var (body, status) = await _loans.ReturnAsync(User.GetUserId(), User.IsLibrarian(), id, ct);
             return StatusCode(status, body);
         }
-
-
-        [HttpPost]
-        public async Task<IActionResult> Create2([FromBody] CreateLoanRequest2 requst, CancellationToken ct)
-        {
-            var req = requst.BookId;
-            var req2 = requst.BranchId;
-
-            var (body, status) = await _loans.check();
-
-        }
-
-
-        [HttpPost("{id:guid}/return")]
-        public async Task<IActionResult> Return(Guid id, CancellationToken ct)
-        {
-            var (body, status) = await _loans.ReturnAsync(User.GetUserId(), User.IsLibrarian(), id, ct);
-            return StatusCode(status, body);
-        }
     }
 }

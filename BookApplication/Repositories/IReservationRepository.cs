@@ -5,11 +5,11 @@ namespace BookApplication.Repositories
 {
     public interface IReservationRepository : IRepository<Reservation>
     {
-        Task<Reservation?> GetFirstWaitingAsync(Guid bookId, Guid branchId, CancellationToken ct = default);
-        Task<Reservation?> GetReadyForUserAndBookAsync(Guid userId, Guid bookId, Guid branchId, CancellationToken ct = default);
-        Task<int> CountActiveByUserAsync(Guid userId, CancellationToken ct = default);
-        Task<List<Reservation>> GetActiveByUserAsync(Guid userId, CancellationToken ct = default);
+        Task<Reservation?> GetActiveForUserAndBookAsync(Guid userId, Guid bookId, CancellationToken ct = default);
+        Task<Reservation?> GetReadyForUserAndBookAsync(Guid userId, Guid bookId, CancellationToken ct = default);
+        Task<Reservation?> GetFirstWaitingAsync(Guid bookId, CancellationToken ct = default);
         Task<List<Reservation>> GetExpiredReadyAsync(DateTime now, CancellationToken ct = default);
+        Task<int> CountReadyByBookAsync(Guid bookId, CancellationToken ct = default);
     }
 
     public class ReservationRepository : EfRepository<Reservation>, IReservationRepository

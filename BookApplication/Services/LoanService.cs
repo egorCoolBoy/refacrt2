@@ -9,7 +9,6 @@ namespace BookApplication.Services
         Task<(object? body, int status)> CreateAsync(Guid userId, CreateLoanRequest req, CancellationToken ct = default);
         Task<(object? body, int status)> ReturnAsync(Guid callerId, bool isLibrarian, Guid loanId, CancellationToken ct = default);
         Task<(object? body, int status)> GetUserLoansAsync(Guid callerId, bool isLibrarian, Guid targetUserId, string? filter, CancellationToken ct = default);
-        //Task<User?> Disactive_User(int id);
     }
 
     public class LoanService : ILoanService
@@ -45,30 +44,28 @@ namespace BookApplication.Services
             var book = await _books.GetWithAuthorsAndCategoriesAsync(req.BookId, ct);
             if (book is null) return (new { error = "book_not_found" }, 404);
 
-            // филиал
-            var branch = await ResolveBranchAsync(req.BranchId, ct);
-            if (branch is null) return (new { error = "branch_not_found" }, 404);
-
             var now = DateTime.UtcNow;
+
             if (await _loans.HasOverdueAsync(userId, now, ct))
                 return (new { error = "has_overdue_loans" }, 409);
 
             if (await _loans.CountActiveByUserAsync(userId, ct) >= MaxActiveLoans)
                 return (new { error = "loan_limit_reached" }, 409);
 
-            var stock = await _books.GetOrCreateStockAsync(book.Id, branch.Id, ct);
-
-            var ready = await _reservations.GetReadyForUserAndBookAsync(userId, book.Id, branch.Id, ct);
+            var ready = await _reservations.GetReadyForUserAndBookAsync(userId, book.Id, ct);
             if (ready is not null)
             {
+                // у пользователя READY — он забирает удержанную копию
                 ready.Status = ReservationStatus.FULFILLED;
                 _reservations.Update(ready);
+                // available_copies не трогаем: копия была удержана под READY
             }
             else
             {
-                if (stock.AvailableCopies <= 0)
+                if (book.AvailableCopies <= 0)
                     return (new { error = "no_available_copies" }, 409);
-                stock.AvailableCopies -= 1;
+                book.AvailableCopies -= 1;
+                _books.Update(book);
             }
 
             var loan = new Loan
@@ -76,20 +73,16 @@ namespace BookApplication.Services
                 Id = Guid.NewGuid(),
                 UserId = userId,
                 BookId = book.Id,
-                BranchId = branch.Id,
                 BorrowedAt = now,
                 DueAt = now.AddDays(LoanDays),
                 Status = LoanStatus.ACTIVE
             };
             await _loans.AddAsync(loan, ct);
-            await _loans.SaveChangesAsync(ct);
-            return (Map(loan), 200);
-        }
 
-        private async Task<Branch?> ResolveBranchAsync(Guid? branchId, CancellationToken ct)
-        {
-            if (branchId is { } id) return await _branches.GetByIdAsync(id, ct);
-            return await _branches.GetByCodeAsync("CENTRAL", ct);
+            //одной транзакцией всё: материализация + изменение book + ready + loan
+            await _loans.SaveChangesAsync(ct);
+
+            return (Map(loan), 200);
         }
 
         public async Task<(object? body, int status)> ReturnAsync(
@@ -162,18 +155,6 @@ namespace BookApplication.Services
                 "history" => LoanFilter.History,
                 _ => null
             };
-        }
-
-        public User? Disactive_User(int id)
-        {
-            var user = _users.GetById(id);
-
-            if (user == null)
-            {
-                return null;
-            }
-
-            return user;
         }
 
     }

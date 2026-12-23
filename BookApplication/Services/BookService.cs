@@ -157,11 +157,9 @@ namespace BookApplication.Services
 
 
         private static BookDto Map(Book b) => new(
-             b.Id, b.Title, b.Isbn, b.Description, b.PublicationYear,
-             b.Stocks.Sum(s => s.TotalCopies),
-             b.Stocks.Sum(s => s.AvailableCopies),
-             b.Authors.Select(a => new AuthorShortDto(a.Id, a.Name)).ToList(),
-             b.Categories.Select(c => new CategoryShortDto(c.Id, c.Name)).ToList(),
-             b.Stocks.Select(s => new BranchShortDto(s.BranchId, s.TotalCopies, s.AvailableCopies)).ToList());
+            b.Id, b.Title, b.Isbn, b.Description, b.PublicationYear,
+            b.TotalCopies, b.AvailableCopies,
+            b.Authors.Select(a => new AuthorShortDto(a.Id, a.Name)).ToList(),
+            b.Categories.Select(c => new CategoryShortDto(c.Id, c.Name)).ToList());
     }
 }
