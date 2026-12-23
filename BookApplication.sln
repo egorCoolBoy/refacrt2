@@ -5,6 +5,8 @@ VisualStudioVersion = 17.14.36518.9 d17.14
 MinimumVisualStudioVersion = 10.0.40219.1
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BookApplication", "BookApplication\BookApplication.csproj", "{64805BFB-9FD9-41E6-8E6B-2F6CE586EB7A}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BookApplication.Tests", "BookApplication.Tests\BookApplication.Tests.csproj", "{118C1F9F-C3ED-474D-94D8-EB283B057F52}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -15,6 +17,10 @@ Global
 		{64805BFB-9FD9-41E6-8E6B-2F6CE586EB7A}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{64805BFB-9FD9-41E6-8E6B-2F6CE586EB7A}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{64805BFB-9FD9-41E6-8E6B-2F6CE586EB7A}.Release|Any CPU.Build.0 = Release|Any CPU
+		{118C1F9F-C3ED-474D-94D8-EB283B057F52}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{118C1F9F-C3ED-474D-94D8-EB283B057F52}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{118C1F9F-C3ED-474D-94D8-EB283B057F52}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{118C1F9F-C3ED-474D-94D8-EB283B057F52}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
