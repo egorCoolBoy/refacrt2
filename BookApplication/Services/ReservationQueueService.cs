@@ -1,5 +1,5 @@
 ﻿using BookApplication.Models;
-using BookApplication.Repositories;
+using Microsoft.EntityFrameworkCore;
 
 namespace BookApplication.Services
 {
@@ -14,57 +14,55 @@ namespace BookApplication.Services
 
     public class ReservationQueueService : IReservationQueueService
     {
-        private readonly IReservationRepository _reservations;
-        private readonly IBookRepository _books;
+        private readonly AppDbContext _db;
 
-        public ReservationQueueService(IReservationRepository reservations, IBookRepository books)
+        public ReservationQueueService(AppDbContext db)
         {
-            _reservations = reservations;
-            _books = books;
+            _db = db;
         }
 
         public async Task MaterializeAsync(CancellationToken ct = default)
         {
             var now = DateTime.UtcNow;
 
-            //Внешний цикл — на случай, если после сдвига новая READY тоже окажется истёкшей
-            //(теоретически возможно при ручной правке данных / тестовом времени).
             while (true)
             {
-                var expired = await _reservations.GetExpiredReadyAsync(now, ct);
+                var expired = await _db.Reservations
+                    .Where(r => r.Status == ReservationStatus.READY && r.ExpiresAt != null && r.ExpiresAt < now)
+                    .ToListAsync(ct);
                 if (expired.Count == 0) break;
 
-                foreach (var r in expired)
+                foreach (var reservation in expired)
                 {
-                    r.Status = ReservationStatus.EXPIRED;
-                    _reservations.Update(r);
+                    reservation.Status = ReservationStatus.EXPIRED;
+                    _db.Reservations.Update(reservation);
                 }
 
-                //сдвиг очереди для каждой затронутой книги
                 foreach (var bookId in expired.Select(r => r.BookId).Distinct())
                     await AdvanceQueueForBookAsync(bookId, ct);
-
-                //если после сдвига появились новые истёкшие — цикл продолжит
             }
         }
 
         public async Task AdvanceQueueForBookAsync(Guid bookId, CancellationToken ct = default)
         {
-            var book = await _books.GetByIdAsync(bookId, ct);
+            var book = await _db.Books.FindAsync([bookId], ct);
             if (book is null) return;
 
-            var next = await _reservations.GetFirstWaitingAsync(bookId, ct);
+            var next = await _db.Reservations
+                .Where(r => r.BookId == bookId && r.Status == ReservationStatus.WAITING)
+                .OrderBy(r => r.CreatedAt)
+                .FirstOrDefaultAsync(ct);
             if (next is not null)
             {
                 next.Status = ReservationStatus.READY;
                 next.ExpiresAt = DateTime.UtcNow.AddHours(48);
-                _reservations.Update(next);
+                _db.Reservations.Update(next);
                 //available_copies не увеличивается — копия удержана под READY
             }
             else
             {
                 book.AvailableCopies += 1;
-                _books.Update(book);
+                _db.Books.Update(book);
             }
         }
     }

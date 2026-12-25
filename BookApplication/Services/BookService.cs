@@ -1,6 +1,6 @@
 ﻿using BookApplication.Models;
 using BookApplication.Models.DTO;
-using BookApplication.Repositories;
+using Microsoft.EntityFrameworkCore;
 
 namespace BookApplication.Services
 {
@@ -13,13 +13,13 @@ namespace BookApplication.Services
 
     public class BookService : IBookService
     {
-        private readonly IBookRepository _books;
+        private readonly AppDbContext _db;
         private readonly IOpenLibraryClient _ol;
         private readonly IReservationQueueService _queue;
 
-        public BookService(IBookRepository books, IOpenLibraryClient ol, IReservationQueueService queue)
+        public BookService(AppDbContext db, IOpenLibraryClient ol, IReservationQueueService queue)
         {
-            _books = books;
+            _db = db;
             _ol = ol;
             _queue = queue;
         }
@@ -27,11 +27,42 @@ namespace BookApplication.Services
         public async Task<(object? body, int status)> GetCatalogAsync(BookQuery q, CancellationToken ct = default)
         {
             await _queue.MaterializeAsync(ct);
-            var (items, total) = await _books.QueryAsync(q, ct);
+
+            var query = FilterBooks(q);
+            var total = await query.CountAsync(ct);
             var page = Math.Max(1, q.Page);
             var limit = Math.Clamp(q.Limit, 1, 100);
+            var items = await query
+                .Include(b => b.Authors)
+                .Include(b => b.Categories)
+                .OrderBy(b => b.Title)
+                .Skip((page - 1) * limit)
+                .Take(limit)
+                .ToListAsync(ct);
+
             var dto = new PagedResult<BookDto>(items.Select(Map).ToList(), total, page, limit);
             return (dto, 200);
+        }
+
+        private IQueryable<Book> FilterBooks(BookQuery q)
+        {
+            var query = _db.Books.AsNoTracking();
+
+            if (!string.IsNullOrWhiteSpace(q.Search))
+            {
+                var s = q.Search.Trim();
+                query = query.Where(b => b.Title.Contains(s) || (b.Description != null && b.Description.Contains(s)));
+            }
+            if (!string.IsNullOrWhiteSpace(q.Isbn))
+                query = query.Where(b => b.Isbn == q.Isbn);
+            if (q.Available == true)
+                query = query.Where(b => b.AvailableCopies > 0);
+            if (q.CategoryId is { } cid)
+                query = query.Where(b => b.Categories.Any(c => c.Id == cid));
+            if (q.AuthorId is { } aid)
+                query = query.Where(b => b.Authors.Any(a => a.Id == aid));
+
+            return query;
         }
 
         public async Task<(object? body, int status)> CreateAsync(CreateBookRequest req, CancellationToken ct = default)
@@ -43,7 +74,7 @@ namespace BookApplication.Services
             if (!string.IsNullOrWhiteSpace(req.Isbn))
             {
                 var isbn = req.Isbn.Trim();
-                if (await _books.GetByIsbnAsync(isbn, ct) is not null)
+                if (await _db.Books.FirstOrDefaultAsync(b => b.Isbn == isbn, ct) is not null)
                     return (new { error = "isbn_exists" }, 409);
 
                 OpenLibraryBook? ol;
@@ -71,28 +102,18 @@ namespace BookApplication.Services
                     CreatedAt = DateTime.UtcNow
                 };
 
-                //авторы: найти или создать ***API немного другой, нужно проверить
                 foreach (var name in ol.Authors.Where(n => !string.IsNullOrWhiteSpace(n)).Distinct())
                 {
-                    var existing = await _books.FindAuthorByNameAsync(name, ct);
+                    var existing = await _db.Authors.FirstOrDefaultAsync(a => a.Name == name, ct);
                     if (existing is null)
                     {
                         existing = new Author { Id = Guid.NewGuid(), Name = name };
-                        await _books.AddAuthorAsync(existing, ct);
+                        await _db.Authors.AddAsync(existing, ct);
                     }
                     book.Authors.Add(existing);
                 }
 
-                //категории из тела
-                if (req.CategoryIds is { Count: > 0 })
-                    book.Categories = await _books.GetCategoriesByIdsAsync(req.CategoryIds, ct);
-
-                await _books.AddAsync(book, ct);
-                await _books.SaveChangesAsync(ct);
-
-                //перечитать с навигацией для маппинга
-                var fresh = await _books.GetWithAuthorsAndCategoriesAsync(book.Id, ct) ?? book;
-                return (Map(fresh), 200);
+                return await SaveNewBookAsync(book, req.CategoryIds, ct);
             }
 
             //путь без ISBN
@@ -112,24 +133,39 @@ namespace BookApplication.Services
             };
 
             if (req.AuthorIds is { Count: > 0 })
-                manual.Authors = await _books.GetAuthorsByIdsAsync(req.AuthorIds, ct);
-            if (req.CategoryIds is { Count: > 0 })
-                manual.Categories = await _books.GetCategoriesByIdsAsync(req.CategoryIds, ct);
+                manual.Authors = await _db.Authors.Where(a => req.AuthorIds.Contains(a.Id)).ToListAsync(ct);
 
-            await _books.AddAsync(manual, ct);
-            await _books.SaveChangesAsync(ct);
+            return await SaveNewBookAsync(manual, req.CategoryIds, ct);
+        }
 
-            var fresh2 = await _books.GetWithAuthorsAndCategoriesAsync(manual.Id, ct) ?? manual;
-            return (Map(fresh2), 200);
+        private async Task<(object? body, int status)> SaveNewBookAsync(
+            Book book, List<Guid>? categoryIds, CancellationToken ct)
+        {
+            if (categoryIds is { Count: > 0 })
+                book.Categories = await _db.Categories.Where(c => categoryIds.Contains(c.Id)).ToListAsync(ct);
+
+            await _db.Books.AddAsync(book, ct);
+            await _db.SaveChangesAsync(ct);
+
+            var fresh = await _db.Books
+                .Include(b => b.Authors)
+                .Include(b => b.Categories)
+                .FirstOrDefaultAsync(b => b.Id == book.Id, ct);
+            return (Map(fresh ?? book), 200);
         }
 
         public async Task<(object? body, int status)> UpdateAsync(Guid id, UpdateBookRequest req, CancellationToken ct = default)
         {
-            var book = await _books.GetWithAuthorsAndCategoriesAsync(id, ct);
+            var book = await _db.Books
+                .Include(b => b.Authors)
+                .Include(b => b.Categories)
+                .FirstOrDefaultAsync(b => b.Id == id, ct);
             if (book is null) return (new { error = "not_found" }, 404);
 
-            var activeLoans = await _books.CountActiveLoansAsync(id, ct);
-            var readyRes = await _books.CountReadyReservationsAsync(id, ct);
+            var activeLoans = await _db.Loans.CountAsync(l =>
+                l.BookId == id && l.Status == LoanStatus.ACTIVE, ct);
+            var readyRes = await _db.Reservations.CountAsync(r =>
+                r.BookId == id && r.Status == ReservationStatus.READY, ct);
             var held = activeLoans + readyRes;
 
             if (req.TotalCopies < held)
@@ -143,18 +179,24 @@ namespace BookApplication.Services
 
             book.Authors.Clear();
             if (req.AuthorIds is { Count: > 0 })
-                foreach (var a in await _books.GetAuthorsByIdsAsync(req.AuthorIds, ct)) book.Authors.Add(a);
+            {
+                var authors = await _db.Authors.Where(a => req.AuthorIds.Contains(a.Id)).ToListAsync(ct);
+                foreach (var author in authors)
+                    book.Authors.Add(author);
+            }
 
             book.Categories.Clear();
             if (req.CategoryIds is { Count: > 0 })
-                foreach (var c in await _books.GetCategoriesByIdsAsync(req.CategoryIds, ct)) book.Categories.Add(c);
+            {
+                var categories = await _db.Categories.Where(c => req.CategoryIds.Contains(c.Id)).ToListAsync(ct);
+                foreach (var category in categories)
+                    book.Categories.Add(category);
+            }
 
-            _books.Update(book);
-            await _books.SaveChangesAsync(ct);
-
+            _db.Books.Update(book);
+            await _db.SaveChangesAsync(ct);
             return (Map(book), 200);
         }
-
 
         private static BookDto Map(Book b) => new(
             b.Id, b.Title, b.Isbn, b.Description, b.PublicationYear,

@@ -1,6 +1,6 @@
 ﻿using BookApplication.Models;
 using BookApplication.Models.DTO;
-using BookApplication.Repositories;
+using Microsoft.EntityFrameworkCore;
 
 namespace BookApplication.Services
 {
@@ -16,56 +16,43 @@ namespace BookApplication.Services
         private const int MaxActiveLoans = 5;
         private const int LoanDays = 14;
 
-        private readonly ILoanRepository _loans;
-        private readonly IBookRepository _books;
-        private readonly IReservationRepository _reservations;
+        private readonly AppDbContext _db;
         private readonly IReservationQueueService _queue;
-        //private readonly IRepository<Loan> _loanRepo;
-        private readonly IUserRepository _users;
 
-        public LoanService(
-            ILoanRepository loans,
-            IBookRepository books,
-            IReservationRepository reservations,
-            IReservationQueueService queue,
-            IUserRepository users)
+        public LoanService(AppDbContext db, IReservationQueueService queue)
         {
-            _loans = loans;
-            _books = books;
-            _reservations = reservations;
+            _db = db;
             _queue = queue;
-            _users = users;
         }
 
         public async Task<(object? body, int status)> CreateAsync(Guid userId, CreateLoanRequest req, CancellationToken ct = default)
         {
             await _queue.MaterializeAsync(ct);
 
-            var book = await _books.GetWithAuthorsAndCategoriesAsync(req.BookId, ct);
-            if (book is null) return (new { error = "book_not_found" }, 404);
+            var book = await _db.Books
+                .Include(b => b.Authors)
+                .Include(b => b.Categories)
+                .FirstOrDefaultAsync(b => b.Id == req.BookId, ct);
+            if (book is null)
+                return (new { error = "book_not_found" }, 404);
 
             var now = DateTime.UtcNow;
 
-            if (await _loans.HasOverdueAsync(userId, now, ct))
-                return (new { error = "has_overdue_loans" }, 409);
+            var (error, ready) = await CheckLoanEligibilityAsync(userId, book, now, ct);
+            if (error is not null)
+                return (new { error }, 409);
 
-            if (await _loans.CountActiveByUserAsync(userId, ct) >= MaxActiveLoans)
-                return (new { error = "loan_limit_reached" }, 409);
-
-            var ready = await _reservations.GetReadyForUserAndBookAsync(userId, book.Id, ct);
             if (ready is not null)
             {
                 // у пользователя READY — он забирает удержанную копию
                 ready.Status = ReservationStatus.FULFILLED;
-                _reservations.Update(ready);
+                _db.Reservations.Update(ready);
                 // available_copies не трогаем: копия была удержана под READY
             }
             else
             {
-                if (book.AvailableCopies <= 0)
-                    return (new { error = "no_available_copies" }, 409);
                 book.AvailableCopies -= 1;
-                _books.Update(book);
+                _db.Books.Update(book);
             }
 
             var loan = new Loan
@@ -77,18 +64,35 @@ namespace BookApplication.Services
                 DueAt = now.AddDays(LoanDays),
                 Status = LoanStatus.ACTIVE
             };
-            await _loans.AddAsync(loan, ct);
+            await _db.Loans.AddAsync(loan, ct);
 
             //одной транзакцией всё: материализация + изменение book + ready + loan
-            await _loans.SaveChangesAsync(ct);
+            await _db.SaveChangesAsync(ct);
 
             return (Map(loan), 200);
+        }
+
+        private async Task<(string? Error, Reservation? Ready)> CheckLoanEligibilityAsync(
+            Guid userId, Book book, DateTime now, CancellationToken ct)
+        {
+            if (await _db.Loans.AnyAsync(l => l.UserId == userId && l.ReturnedAt == null && l.DueAt < now, ct))
+                return ("has_overdue_loans", null);
+
+            if (await _db.Loans.CountAsync(l => l.UserId == userId && l.Status == LoanStatus.ACTIVE, ct) >= MaxActiveLoans)
+                return ("loan_limit_reached", null);
+
+            var ready = await _db.Reservations.FirstOrDefaultAsync(r =>
+                r.UserId == userId && r.BookId == book.Id && r.Status == ReservationStatus.READY, ct);
+            if (ready is null && book.AvailableCopies <= 0)
+                return ("no_available_copies", null);
+
+            return (null, ready);
         }
 
         public async Task<(object? body, int status)> ReturnAsync(
             Guid callerId, bool isLibrarian, Guid loanId, CancellationToken ct = default)
         {
-            var loan = await _loans.GetWithBookAsync(loanId, ct);
+            var loan = await _db.Loans.Include(l => l.Book).FirstOrDefaultAsync(l => l.Id == loanId, ct);
             if (loan is null) return (new { error = "loan_not_found" }, 404);
 
             if (!isLibrarian && loan.UserId != callerId)
@@ -99,12 +103,12 @@ namespace BookApplication.Services
 
             loan.Status = LoanStatus.RETURNED;
             loan.ReturnedAt = DateTime.UtcNow;
-            _loans.Update(loan);
+            _db.Loans.Update(loan);
 
             //каскадный сдвиг очереди (внутри без SaveChanges)
             await _queue.AdvanceQueueForBookAsync(loan.BookId, ct);
 
-            await _loans.SaveChangesAsync(ct);
+            await _db.SaveChangesAsync(ct);
 
             return (new ReturnLoanDto(loan.Id, loan.BookId, loan.UserId,
                                       loan.Status.ToString(), loan.ReturnedAt), 200);
@@ -121,18 +125,26 @@ namespace BookApplication.Services
             if (!isLibrarian && callerId != targetUserId)
                 return (new { error = "forbidden" }, 403);
 
-            //Есть ли мальчик (Пользователь)
-            if (await _users.GetByIdAsync(targetUserId, ct) is null)
+            if (await _db.Users.FindAsync([targetUserId], ct) is null)
                 return (new { error = "user_not_found" }, 404);
 
-            var parsed = ParseFilter(filter);
-            if (parsed is null)
+            var now = DateTime.UtcNow;
+            var loans = _db.Loans.Where(l => l.UserId == targetUserId);
+            var query = filter?.Trim().ToLowerInvariant() switch
+            {
+                null or "" or "active" => loans.Where(l => l.Status == LoanStatus.ACTIVE),
+                "overdue" => loans.Where(l => l.ReturnedAt == null && l.DueAt < now),
+                "history" => loans.Where(l => l.Status == LoanStatus.RETURNED),
+                _ => null
+            };
+            if (query is null)
                 return (new { error = "invalid_filter" }, 400);
 
-            var now = DateTime.UtcNow;
-            var loans = await _loans.GetByUserAsync(targetUserId, parsed.Value, now, ct);
+            var items = await query.Include(l => l.Book)
+                .OrderByDescending(l => l.BorrowedAt)
+                .ToListAsync(ct);
 
-            var result = loans.Select(l => new LoanWithBookDto(
+            var result = items.Select(l => new LoanWithBookDto(
                 l.Id,
                 new BookShortDto(l.Book.Id, l.Book.Title),
                 l.BorrowedAt,
@@ -144,18 +156,5 @@ namespace BookApplication.Services
 
             return (result, 200);
         }
-
-        private static LoanFilter? ParseFilter(string? f)
-        {
-            if (string.IsNullOrWhiteSpace(f)) return LoanFilter.Active;  //по умолчанию — active
-            return f.Trim().ToLowerInvariant() switch
-            {
-                "active" => LoanFilter.Active,
-                "overdue" => LoanFilter.Overdue,
-                "history" => LoanFilter.History,
-                _ => null
-            };
-        }
-
     }
 }
