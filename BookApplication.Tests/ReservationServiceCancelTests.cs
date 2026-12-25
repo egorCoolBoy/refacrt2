@@ -1,29 +1,30 @@
 using System.Text.Json;
 using BookApplication.Models;
-using BookApplication.Repositories;
 using BookApplication.Services;
+using Microsoft.EntityFrameworkCore;
 using NSubstitute;
 using Xunit;
 
 namespace BookApplication.Tests;
 
-public class ReservationServiceCancelTests
+public class ReservationServiceCancelTests : IDisposable
 {
-    private readonly IReservationRepository _reservations = Substitute.For<IReservationRepository>();
+    private readonly AppDbContext _db = new(new DbContextOptionsBuilder<AppDbContext>()
+        .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
     private readonly IReservationQueueService _queue = Substitute.For<IReservationQueueService>();
     private readonly ReservationService _service;
 
     public ReservationServiceCancelTests()
     {
-        _service = new ReservationService(_reservations, Substitute.For<IBookRepository>(),
-            Substitute.For<ILoanRepository>(), _queue);
+        _service = new ReservationService(_db, _queue);
     }
+
+    public void Dispose() => _db.Dispose();
 
     [Fact]
     public async Task CancelAsync_UnknownReservation_ReturnsNotFound()
     {
         var id = Guid.NewGuid();
-        _reservations.GetByIdAsync(id).Returns((Reservation?)null);
 
         var (body, status) = await _service.CancelAsync(Guid.NewGuid(), false, id);
 
@@ -68,8 +69,7 @@ public class ReservationServiceCancelTests
 
         Assert.Equal(200, status);
         Assert.Equal(ReservationStatus.CANCELLED, reservation.Status);
-        _reservations.Received(1).Update(reservation);
-        await _reservations.Received(1).SaveChangesAsync();
+        await AssertCancellationSavedAsync(reservation.Id);
     }
 
     [Fact]
@@ -81,9 +81,8 @@ public class ReservationServiceCancelTests
 
         Assert.Equal(200, status);
         Assert.Equal(ReservationStatus.CANCELLED, reservation.Status);
-        _reservations.Received(1).Update(reservation);
         await _queue.Received(1).AdvanceQueueForBookAsync(reservation.BookId);
-        await _reservations.Received(1).SaveChangesAsync();
+        await AssertCancellationSavedAsync(reservation.Id);
     }
 
     [Fact]
@@ -96,7 +95,7 @@ public class ReservationServiceCancelTests
 
         Assert.Equal(200, status);
         Assert.Equal(ReservationStatus.CANCELLED, reservation.Status);
-        await _reservations.Received(1).SaveChangesAsync();
+        await AssertCancellationSavedAsync(reservation.Id);
     }
 
     [Fact]
@@ -123,9 +122,14 @@ public class ReservationServiceCancelTests
         Assert.Equal(409, second.status);
         Assert.Equal("not_active", ErrorCode(second.body));
         Assert.Equal(ReservationStatus.CANCELLED, reservation.Status);
-        _reservations.Received(1).Update(reservation);
         await _queue.Received(1).AdvanceQueueForBookAsync(reservation.BookId);
-        await _reservations.Received(1).SaveChangesAsync();
+        await AssertCancellationSavedAsync(reservation.Id);
+    }
+
+    private async Task AssertCancellationSavedAsync(Guid id)
+    {
+        var saved = await _db.Reservations.AsNoTracking().SingleAsync(r => r.Id == id);
+        Assert.Equal(ReservationStatus.CANCELLED, saved.Status);
     }
 
     private Reservation CreateReservation(ReservationStatus status)
@@ -137,7 +141,8 @@ public class ReservationServiceCancelTests
             BookId = Guid.NewGuid(),
             Status = status
         };
-        _reservations.GetByIdAsync(reservation.Id).Returns(reservation);
+        _db.Reservations.Add(reservation);
+        _db.SaveChanges();
         return reservation;
     }
 

@@ -1,6 +1,5 @@
 ﻿using BookApplication.Models;
 using BookApplication.Models.DTO;
-using BookApplication.Repositories;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 
@@ -16,29 +15,24 @@ namespace BookApplication.Services
 
     public class AuthService : IAuthService
     {
-        private readonly IUserRepository _users;
+        private readonly AppDbContext _db;
         private readonly IPasswordHasher<User> _hasher;
         private readonly ITokenService _tokens;
 
-        public AuthService(IUserRepository users, IPasswordHasher<User> hasher, ITokenService tokens)
+        public AuthService(AppDbContext db, IPasswordHasher<User> hasher, ITokenService tokens)
         {
-            _users = users; _hasher = hasher; _tokens = tokens;
+            _db = db;
+            _hasher = hasher;
+            _tokens = tokens;
         }
 
-        public IEnumerable<User> ShowUsers()
-        {
-            //var users = _db.Users.ToArray();
-            var users = _users.ShowUsers();
-            return users;
-            //return users.Select(MapToDTO);
-            //return createRandom;
-        }
+        public IEnumerable<User> ShowUsers() => _db.Users.ToArray();
 
         public async Task<(object? body, int status)> RegisterAsync(RegisterRequest req)
         {
             var email = req.Email.Trim().ToLowerInvariant();
 
-            if (await _users.EmailExistsAsync(email))
+            if (await _db.Users.AnyAsync(u => u.Email == email))
                 return (new { error = "email_taken" }, 409);
 
             var user = new User
@@ -52,8 +46,8 @@ namespace BookApplication.Services
             };
             user.PasswordHash = _hasher.HashPassword(user, req.Password);
 
-            await _users.AddAsync(user);
-            await _users.SaveChangesAsync();
+            await _db.Users.AddAsync(user);
+            await _db.SaveChangesAsync();
 
             return (new UserPublicDto(
                 user.Id, user.Email, user.Name,
@@ -63,7 +57,7 @@ namespace BookApplication.Services
         public async Task<(object? body, int status)> LoginAsync(LoginRequest req)
         {
             var email = req.Email.Trim().ToLowerInvariant();
-            var user = await _users.GetByEmailAsync(email);
+            var user = await _db.Users.FirstOrDefaultAsync(u => u.Email == email);
 
             if (user is null || !user.IsActive)
                 return (new { error = "invalid_credentials" }, 401);
@@ -75,8 +69,8 @@ namespace BookApplication.Services
             if (verify == PasswordVerificationResult.SuccessRehashNeeded)
             {
                 user.PasswordHash = _hasher.HashPassword(user, req.Password);
-                _users.Update(user);
-                await _users.SaveChangesAsync();
+                _db.Users.Update(user);
+                await _db.SaveChangesAsync();
             }
 
             var token = _tokens.CreateToken(user);

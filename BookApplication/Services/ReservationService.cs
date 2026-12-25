@@ -1,6 +1,6 @@
 ﻿using BookApplication.Models;
 using BookApplication.Models.DTO;
-using BookApplication.Repositories;
+using Microsoft.EntityFrameworkCore;
 
 namespace BookApplication.Services
 {
@@ -12,20 +12,12 @@ namespace BookApplication.Services
 
     public class ReservationService : IReservationService
     {
-        private readonly IReservationRepository _reservations;
-        private readonly IBookRepository _books;
-        private readonly ILoanRepository _loans;
+        private readonly AppDbContext _db;
         private readonly IReservationQueueService _queue;
 
-        public ReservationService(
-            IReservationRepository reservations,
-            IBookRepository books,
-            ILoanRepository loans,
-            IReservationQueueService queue)
+        public ReservationService(AppDbContext db, IReservationQueueService queue)
         {
-            _reservations = reservations;
-            _books = books;
-            _loans = loans;
+            _db = db;
             _queue = queue;
         }
 
@@ -33,17 +25,20 @@ namespace BookApplication.Services
         {
             await _queue.MaterializeAsync(ct);
 
-            var book = await _books.GetByIdAsync(req.BookId, ct);
+            var book = await _db.Books.FindAsync([req.BookId], ct);
             if (book is null) return (new { error = "book_not_found" }, 404);
 
             if (book.AvailableCopies > 0)
                 return (new { error = "book_is_available" }, 409);
 
             var now = DateTime.UtcNow;
-            if (await _loans.HasOverdueAsync(userId, now, ct))
+            if (await _db.Loans.AnyAsync(l => l.UserId == userId && l.ReturnedAt == null && l.DueAt < now, ct))
                 return (new { error = "has_overdue_loans" }, 409);
 
-            if (await _reservations.GetActiveForUserAndBookAsync(userId, book.Id, ct) is not null)
+            var active = await _db.Reservations.FirstOrDefaultAsync(r =>
+                r.UserId == userId && r.BookId == book.Id
+                && (r.Status == ReservationStatus.WAITING || r.Status == ReservationStatus.READY), ct);
+            if (active is not null)
                 return (new { error = "already_reserved" }, 409);
 
             var res = new Reservation
@@ -55,8 +50,8 @@ namespace BookApplication.Services
                 ExpiresAt = null,
                 Status = ReservationStatus.WAITING
             };
-            await _reservations.AddAsync(res, ct);
-            await _reservations.SaveChangesAsync(ct);
+            await _db.Reservations.AddAsync(res, ct);
+            await _db.SaveChangesAsync(ct);
 
             return (Map(res), 200);
         }
@@ -64,7 +59,7 @@ namespace BookApplication.Services
         public async Task<(object? body, int status)> CancelAsync(
             Guid callerId, bool isLibrarian, Guid reservationId, CancellationToken ct = default)
         {
-            var res = await _reservations.GetByIdAsync(reservationId, ct);
+            var res = await _db.Reservations.FindAsync([reservationId], ct);
             if (res is null) return (new { error = "not_found" }, 404);
 
             if (!isLibrarian && res.UserId != callerId)
@@ -78,12 +73,12 @@ namespace BookApplication.Services
             if (result == CancellationResult.NotActive)
                 return (new { error = "not_active" }, 409);
 
-            _reservations.Update(res);
+            _db.Reservations.Update(res);
 
             if (result == CancellationResult.CopyReleased)
                 await _queue.AdvanceQueueForBookAsync(res.BookId, ct);
 
-            await _reservations.SaveChangesAsync(ct);
+            await _db.SaveChangesAsync(ct);
             return (new { ok = true }, 200);
         }
 
